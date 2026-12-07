@@ -1,0 +1,73 @@
+# Builds Scoria for Intel Macs (x86_64-apple-darwin) and packages it the same way the
+# official macOS arm64 archive is packaged: Scoria.app, a `scoria` symlink, README, LICENSE.
+#
+# How to use:
+#   1. Create a PUBLIC GitHub repo (hosted macOS runners are free for public repos; in a
+#      private repo they use up your free minutes ten times faster).
+#   2. Save this file in it as .github/workflows/scoria-macos-x86_64.yml
+#   3. Actions tab -> "Scoria macOS x86_64" -> Run workflow (the tag defaults to v0.7.0).
+#   4. When it finishes, download the "scoria-x86_64-apple-darwin" artifact from the run.
+#
+# No fork is needed: the job checks out ragtux/scoria itself. The build command is the one the
+# project's own release workflow runs, plus --target.
+name: Scoria macOS x86_64
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Scoria release tag to build
+        default: v0.7.0
+        required: true
+
+jobs:
+  build:
+    # An Apple Silicon runner cross-compiling to Intel; Rust and Xcode both do this natively.
+    runs-on: macos-latest
+    env:
+      # What Scoria's Info.plist declares as its minimum macOS version.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ragtux/scoria
+          ref: ${{ inputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-x86_64-apple-darwin
+
+      # --locked: Cargo.lock pins the gpui revision on purpose (see Scoria's Cargo.toml).
+      - name: Build
+        run: cargo build --release --locked -p scoria --target x86_64-apple-darwin
+
+      - name: Package
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          name="scoria-${TAG}-x86_64-apple-darwin"
+          mkdir -p "dist/$name"
+          cp target/x86_64-apple-darwin/release/scoria "dist/$name/"
+          strip "dist/$name/scoria" 2>/dev/null || true
+          # Wraps the binary in Scoria.app (icon, Info.plist) and ad-hoc signs it.
+          tools/macos-app/bundle.sh "dist/$name/scoria" "dist/$name"
+          rm "dist/$name/scoria"
+          ln -s Scoria.app/Contents/MacOS/scoria "dist/$name/scoria"
+          cp README.md LICENSE "dist/$name/"
+          # Should print "architecture: x86_64"
+          lipo -info "dist/$name/Scoria.app/Contents/MacOS/scoria"
+          cd dist
+          tar czf "$name.tar.gz" "$name"
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scoria-x86_64-apple-darwin
+          path: dist/*.tar.gz
+          if-no-files-found: error
